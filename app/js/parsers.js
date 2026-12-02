@@ -22,7 +22,9 @@ export function parsePostplay(name, wb) {
   const out = { records: [], goles: [], issues: [], partido: null, feed: null };
   const ws = wb.Sheets[wb.SheetNames[0]];
   const rows = rowsOf(wb);
-  const local = clean(rows[0]?.[1]), visit = clean(rows[0]?.[4]);
+  // local y visitante: los dos primeros textos de la fila 1 (la columna del visitante varía entre archivos: E1, F1…)
+  const teams = (rows[0] || []).map(clean).filter(v => typeof v === "string" && v);
+  const local = teams[0] || null, visit = teams[1] || null;
   out.feed = feedName(rows[3]?.[1]);
   const jm = name.match(/_J(\d+)_/); const jornada = jm ? +jm[1] : null;
   const p = findPartido(local, visit, jornada);
@@ -46,26 +48,45 @@ export function parsePostplay(name, wb) {
 
   const pqOf = {};
   let section = "seg";
+  // columnas de las tablas GOALS y MOMENTUMS: se leen de su fila de títulos (ADVERTISER, MINUTE, RESULT,
+  // MOMENTUM, DURACIÓN) porque cambian de posición entre archivos; si no hay títulos, posiciones clásicas.
+  let G = { min: 3, res: 4, tipo: 5 }, M = { min: 3, tipo: 5, dur: 6 };
+  const headerIdx = (r, name) => r.findIndex(v => norm(v) === norm(name));
+  const durOf = (r, i) => {
+    const m = String(r[i] ?? "").match(/^\s*(\d+)\s*(\(s\))?\s*$/i);
+    if (m) return +m[1];
+    const any = r.map(v => String(v ?? "").match(/^\s*(\d+)\s*\(s\)\s*$/i)).find(Boolean);   // "12 (s)" en otra columna
+    return any ? +any[1] : null;
+  };
   for (let ri = 4; ri < rows.length; ri++) {
     const r = rows[ri] || [], b = clean(r[1]);
+    if (b === "MATCH COMMENTS") { section = "com"; continue; }
+    if (section === "com") continue;   // dentro de MATCH COMMENTS hay otra fila "MOMENTUMS" que no es la tabla
     if (b === "GOALS") { section = "gol"; continue; }
     if (b === "MOMENTUMS") { section = "mom"; continue; }
-    if (b === "MATCH COMMENTS") { section = "com"; continue; }
     if (section === "seg" && b && isNum(r[iE])) {
       const an = anunciante(b); pqOf[norm(an)] = clean(r[2]);
       out.records.push({ ...base, anunciante: an, pq: clean(r[2]), soporte: "UTV", tipoEntrada: "Segundos", tipoMomentum: null, minuto: null,
         ctto: isNum(r[iD]) ? r[iD] : 0, emitidoTM: r[iE], emitidoTV: outputLive(r, ri) });
-    } else if (section === "gol" && b && b !== "ADVERTISER") {
+    } else if (section === "gol" && b === "ADVERTISER") {
+      const min = headerIdx(r, "MINUTE"), res = headerIdx(r, "RESULT");
+      G = { min: min >= 0 ? min : 3, res: res >= 0 ? res : 4, tipo: null };
+    } else if (section === "gol" && b) {
       const an = anunciante(b);
-      out.goles.push({ tipo: clean(r[5]) || "GOL", cliente: pqOf[norm(an)] || null, anunciante: an, competicion: p.competicion, jornada: p.jornada,
-        partido: p.partido, local: p.local, visitante: p.visitante, fecha: p.fecha, feed: out.feed, minuto: clean(r[3]),
-        resultado: String(clean(r[4]) ?? "").replace(/^="?|"$/g, "") });
-    } else if (section === "mom" && b && !["ADVERTISER", "SUPPORTS", "OTHER COMMENTS"].includes(b)) {
-      const m = String(r[6] ?? "").match(/^\s*(\d+)/);
-      if (!m) { out.issues.push(`Momentum sin duración: ${b} ${clean(r[3]) ?? ""}`); continue; }
-      const an = anunciante(b), s = +m[1];
-      out.records.push({ ...base, anunciante: an, pq: pqOf[norm(an)] || null, soporte: "UTV", tipoEntrada: "Momentum", tipoMomentum: clean(r[5]),
-        minuto: clean(r[3]), ctto: 0, emitidoTM: s, emitidoTV: s });
+      // el tipo (GOL / PENALTI) no tiene título: es la celda con ese texto
+      const tipo = G.tipo != null ? clean(r[G.tipo]) : (r.map(clean).find(v => typeof v === "string" && /^(GOL|PENALTI|PENALTY)/i.test(v)) || null);
+      out.goles.push({ tipo: tipo || "GOL", cliente: pqOf[norm(an)] || null, anunciante: an, competicion: p.competicion, jornada: p.jornada,
+        partido: p.partido, local: p.local, visitante: p.visitante, fecha: p.fecha, feed: out.feed, minuto: clean(r[G.min]),
+        resultado: String(clean(r[G.res]) ?? "").replace(/^="?|"$/g, "") });
+    } else if (section === "mom" && b === "ADVERTISER") {
+      const min = headerIdx(r, "MINUTE"), tipo = headerIdx(r, "MOMENTUM"), dur = headerIdx(r, "DURACIÓN");
+      M = { min: min >= 0 ? min : 3, tipo: tipo >= 0 ? tipo : 5, dur: dur >= 0 ? dur : 6 };
+    } else if (section === "mom" && b) {
+      const s = durOf(r, M.dur);
+      if (s == null) { out.issues.push(`Momentum sin duración: ${b} ${clean(r[M.min]) ?? ""}`); continue; }
+      const an = anunciante(b);
+      out.records.push({ ...base, anunciante: an, pq: pqOf[norm(an)] || null, soporte: "UTV", tipoEntrada: "Momentum", tipoMomentum: clean(r[M.tipo]),
+        minuto: clean(r[M.min]), ctto: 0, emitidoTM: s, emitidoTV: s });
     }
   }
   return out;
@@ -146,7 +167,10 @@ export function parseKantar(name, wb, ambito = "ESPAÑA") {
   const rows = rowsOf(wb);
   const hi = rows.findIndex((r, i) => i < 10 && (r || []).map(norm).includes(norm("Descripción")));
   if (hi < 0) { out.issues.push("No encuentro la fila de títulos (Título, Descripción, Cadena…)."); return out; }
-  const H = rows[hi].map(norm), T = (rows[hi - 1] || []).map(v => String(v ?? "").trim()), INV = (rows[hi - 2] || []).map(v => String(v ?? "").trim().toLowerCase());
+  // "Targets" e "Invitados" pueden venir en celdas combinadas (solo la primera columna del bloque tiene el texto):
+  // se rellena hacia la derecha para saber a qué bloque pertenece cada columna.
+  const fill = row => { let last = ""; return (row || []).map(v => { const t = String(v ?? "").trim(); if (t) last = t; return last; }); };
+  const H = rows[hi].map(norm), T = fill(rows[hi - 1]), INV = fill(rows[hi - 2]).map(v => v.toLowerCase());
   const col = k => H.indexOf(norm(k));
   const iDesc = col("Descripción"), iCad = col("Cadena"), iFecha = col("Fecha"), iTit = col("Título");
   const block = target => {
