@@ -327,7 +327,7 @@ main > .card + .card, #arch-detail { display: grid; gap: 16px; }
 .pt-caption b { background: #d6f7ff; padding: 0 4px; }
 .pt-body { padding: 14px 18px 18px; }
 .pt-body .tscroll { max-height: 560px; }
-.grid tr.filters th.pt-range { min-width: 150px; }
+.grid tr.filters th.pt-range { min-width: 170px; }
 .grid tr.filters .pt-range div { display: flex; gap: 4px; }
 .grid tr.filters .pt-range select { flex: 1 1 0; width: auto; min-width: 0; }
 .pt-hist { display: grid; grid-template-columns: 220px 1fr; gap: 22px; align-items: start; }

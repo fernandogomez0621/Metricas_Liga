@@ -27,6 +27,7 @@ const P = {
 let mounted = null;
 
 const opt = (vals, cur, all) => (all ? `<option value="">${esc(all)}</option>` : "") + vals.map(v => `<option value="${esc(v)}" ${String(v) === String(cur ?? "") ? "selected" : ""}>${esc(v)}</option>`).join("");
+const rangeOpt = (vals, cur, word) => `<option value="">${word}</option>` + vals.map(v => `<option value="${esc(v)}" ${String(v) === String(cur ?? "") ? "selected" : ""}>${word} J${esc(v)}</option>`).join("");
 const distinct = (rows, k) => [...new Set(rows.map(r => r[k]).filter(v => v != null && v !== ""))].sort((a, b) => typeof a === "number" ? a - b : String(a).localeCompare(String(b), "es", { numeric: true }));
 const teamName = sig => (S.masters?.equipos || []).find(e => e.siglas === sig);
 const clean = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null && v !== ""));
@@ -200,7 +201,7 @@ function dataTable(tab, optRows, f) {
     if (!filters.includes(c.k)) return "<th></th>";
     if (c.k === "jornada") {
       const js = distinct(optRows, "jornada");
-      return `<th class="pt-range"><div><select data-cf="jornada_desde" aria-label="Desde la jornada" class="${f.jornada_desde ? "on" : ""}">${opt(js, f.jornada_desde, "De")}</select><select data-cf="jornada_hasta" aria-label="Hasta la jornada" class="${f.jornada_hasta ? "on" : ""}">${opt(js, f.jornada_hasta, "a")}</select></div></th>`;
+      return `<th class="pt-range"><div><select data-cf="jornada_desde" aria-label="Desde la jornada" class="${f.jornada_desde ? "on" : ""}">${rangeOpt(js, f.jornada_desde, "Desde")}</select><select data-cf="jornada_hasta" aria-label="Hasta la jornada" class="${f.jornada_hasta ? "on" : ""}">${rangeOpt(js, f.jornada_hasta, "Hasta")}</select></div></th>`;
     }
     const src = c.k === "tipo" ? "tipo" : c.k;
     return `<th><select data-cf="${c.k}" aria-label="Filtrar ${esc(c.l)}" class="${f[c.k] ? "on" : ""}">${opt(distinct(optRows, src), f[c.k], "Todos")}</select></th>`;
