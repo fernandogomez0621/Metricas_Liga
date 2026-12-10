@@ -22,3 +22,5 @@ export const testDb = () => call("db/test", {}, 30000);
 export const audienciasEspana = (desde, hasta) => call("audiencias/espana", { method: "POST", body: JSON.stringify({ desde, hasta }) }, 120000);
 export const getState = () => call("state", {}, 30000);
 export const putState = (state, version) => call("state", { method: "PUT", body: JSON.stringify({ version, state }) }, 60000);
+export const storageInfo = () => call("storage", {}, 30000);
+export const portal = (vista, params) => call("portal/consulta", { method: "POST", body: JSON.stringify({ vista, params }) }, 60000);

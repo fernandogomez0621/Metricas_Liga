@@ -3,6 +3,7 @@
 // - Sin servidor (por ejemplo, abierto como artefacto): se guarda en este navegador (localStorage).
 import { now, toast } from "./util.js";
 import * as api from "./api.js";
+import { unifyNames } from "./names.js";
 
 const STORE_KEY = "metrica-liga.v1";
 let MASTERS = null, DEMO = null;
@@ -25,7 +26,8 @@ const blank = () => ({
   seq: 1,
 });
 
-function replace(obj) { for (const k of Object.keys(S)) delete S[k]; Object.assign(S, blank(), obj); sortRecords(); }
+let unifiedOnLoad = 0;
+function replace(obj) { for (const k of Object.keys(S)) delete S[k]; Object.assign(S, blank(), obj); unifiedOnLoad = unifyNames(S); sortRecords(); }
 
 export async function initStore() {
   const [m, d] = await Promise.all([
@@ -34,16 +36,20 @@ export async function initStore() {
   ]);
   MASTERS = m; DEMO = d;
   if (await api.available()) {
+    let detail = "";
     try {
       const r = await api.getState();
       if (r.ok) {
         mode = "server"; version = r.body.version || 0;
-        if (r.body.state && r.body.state.records) { replace(r.body.state); return "server"; }
+        if (r.body.state && r.body.state.records) { replace(r.body.state); if (unifiedOnLoad) persist(); return "server"; }
         replace(DEMO ? JSON.parse(JSON.stringify(DEMO)) : {});   // primer arranque: se siembra con el ejemplo
         await saveNow();
         return "server-demo";
       }
-    } catch (e) { /* si falla el servidor, se sigue en modo navegador */ }
+      detail = r.body.detail || "error " + r.status;
+    } catch (e) { detail = e.message; }
+    // hay servidor pero no se pudo leer la base de datos: no se trabaja a ciegas en el navegador
+    throw new Error(`El servidor no pudo leer los datos (${detail}). Revisa la conexión con SQL Server y recarga la página.`);
   }
   try {
     const raw = localStorage.getItem(STORE_KEY);
@@ -68,15 +74,23 @@ async function saveNow() {
   } catch (e) { toast("No se pudo guardar en el servidor: " + e.message); }
 }
 
-let timer = null;
+let timer = null, inflight = null;
 export function persist() {
+  unifyNames(S);                     // marcas escritas distinto (1xBET / 1XBET) quedan iguales antes de guardar
   clearTimeout(timer);
-  timer = setTimeout(saveNow, mode === "server" ? 800 : 300);
+  timer = setTimeout(() => { timer = null; inflight = saveNow().finally(() => { inflight = null; }); }, mode === "server" ? 800 : 300);
+}
+
+/** Guarda ya los cambios pendientes (antes de consultar las tablas desde el servidor). */
+export async function flush() {
+  if (timer) { clearTimeout(timer); timer = null; await saveNow(); }
+  else if (inflight) await inflight;
 }
 
 const TIPO_ORDEN = { Segundos: 0, Momentum: 1, "Estático": 2 };
 /** Orden por defecto: jornada, partido, feed nacional primero, tipo y anunciante. */
 export function sortRecords() {
+  unifyNames(S);
   S.records.sort((a, b) => (a.jornada - b.jornada) || String(a.partido).localeCompare(String(b.partido)) ||
     ((a.feed === "NACIONAL" ? 0 : 1) - (b.feed === "NACIONAL" ? 0 : 1)) || String(a.feed).localeCompare(String(b.feed)) ||
     ((TIPO_ORDEN[a.tipoEntrada] ?? 9) - (TIPO_ORDEN[b.tipoEntrada] ?? 9)) || String(a.anunciante).localeCompare(String(b.anunciante), "es"));

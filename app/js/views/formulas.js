@@ -26,7 +26,7 @@ const STEPS = [
   ["Fórmula completa", String.raw`V = \operatorname{redondeo}\!\left(AM_h \cdot F,\ 3\right) \cdot \dfrac{s}{${SPOT_SECONDS}} \cdot C \cdot k`],
 ];
 
-export const LATEX_SOURCE = String.raw`% Métrica Liga · cálculo de la valoración de presencias
+export const LATEX_SOURCE = String.raw`% GECA LIGA ADS · cálculo de la valoración de presencias
 \begin{align}
 AM_t &= \operatorname{redondeo}\left(AM_h \cdot F,\ 3\right) \\
 A_t  &= A_h \cdot F \\

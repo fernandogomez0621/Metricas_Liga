@@ -8,20 +8,25 @@ import { validarModal, insituModal } from "./jornadas.js";
 import { TABS, tabCounts, renderInternal } from "./views/internal.js";
 import { renderClient, viewAsOptions, resetClientFilters } from "./views/client.js";
 import { renderArchivos } from "./views/archivos.js";
+import { renderPortal } from "./views/portal.js";
 import { analitica } from "./calc.js";
+import * as api from "./api.js";
 
 const ui = { mode: "int", tab: "segundos", viewAs: "" };
 const $ = s => document.querySelector(s);
 
 function render() {
   document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-current", b.dataset.mode === ui.mode ? "page" : "false"));
-  $("#int-actions").hidden = ui.mode === "cli";
+  $("#int-actions").hidden = ui.mode === "cli" || ui.mode === "portal";
   $("#cli-actions").hidden = ui.mode !== "cli";
-  $("#page-title").textContent = { int: "Investigación publicitaria", files: "Manejo de archivos", cli: "Vista cliente" }[ui.mode];
+  $("#page-title").textContent = { int: "Investigación publicitaria", files: "Manejo de archivos", cli: "Vista cliente", portal: "Acceso cliente" }[ui.mode];
   const tabs = $("#tablist");
   if (ui.mode === "files") {
     tabs.hidden = true;
     renderArchivos($("#main"));
+  } else if (ui.mode === "portal") {
+    tabs.hidden = true;
+    renderPortal($("#main"));
   } else if (ui.mode === "int") {
     const n = tabCounts();
     tabs.hidden = false;
@@ -39,12 +44,19 @@ setRender(render);
 function optionsModal() {
   const m = modal({ title: "Opciones del prototipo", body: `
     <p>${storeMode() === "server"
-      ? "Los datos se guardan en el servidor y los comparte todo el equipo: lo que cambies aquí lo verán los demás al recargar."
+      ? "Los datos se guardan en el servidor y los comparte todo el equipo: lo que cambies aquí lo verán los demás al recargar. <span id='o-storage'></span>"
       : "Sin servidor: los datos se guardan solo en este navegador. Otra persona empieza con los datos de ejemplo de la jornada 1."}</p>
     <div class="row-actions"><button class="btn" id="o-demo">Restablecer datos de ejemplo</button><button class="btn danger" id="o-empty">Vaciar todo</button></div>
     ${storeMode() === "server" ? `<p class="caption">«Restablecer» y «Vaciar» afectan a los datos de todo el equipo.</p>` : ""}
     <div class="formula"><b>Cómo se valora</b><span>AM % total = AM % hogar × factor del canal (3 decimales)</span><span>GRPs = AM % total × segundos ÷ 20</span>
       <span>Valoración = GRPs × coste GRP del canal × coeficiente de tamaño del soporte</span><span>Solo se valora el feed nacional. Si un partido se emite en dos canales, se valora en ambos.</span></div>` });
+  if (storeMode() === "server") api.storageInfo().then(r => {
+    const el = m.root.querySelector("#o-storage"); if (!el || !r.ok) return;
+    const b = r.body;
+    el.textContent = b.backend === "mssql"
+      ? `Base de datos: SQL Server ${b.server}, base ${b.database} (tablas GLA_…): ${b.tablas ? b.tablas.GLA_SEGUNDOS : "?"} registros de segundos y ${b.tablas ? b.tablas.GLA_AUDIENCIAS : "?"} de audiencias.`
+      : `Base de datos: archivo local del servidor (${b.archivo}).`;
+  }).catch(() => {});
   m.root.querySelector("#o-demo").onclick = () => { resetDemo(); m.close(); render(); toast("Datos de ejemplo cargados"); };
   armDelete(m.root.querySelector("#o-empty"), () => { resetEmpty(); m.close(); render(); toast("Datos vaciados"); });
 }
@@ -52,7 +64,7 @@ function optionsModal() {
 function wire() {
   document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
     ui.mode = b.dataset.mode;
-    try { location.hash = ui.mode === "files" ? "archivos" : ui.mode === "int" ? ui.tab : ""; } catch (e) { }
+    try { location.hash = ui.mode === "files" ? "archivos" : ui.mode === "portal" ? "acceso-cliente" : ui.mode === "int" ? ui.tab : ""; } catch (e) { }
     if (ui.mode === "cli") { logAccess(ui.viewAs ? ui.viewAs.slice(3) : "Vista previa"); persist(); }
     render();
   });
@@ -67,7 +79,7 @@ async function start() {
   wire();
   try { await initStore(); }
   catch (e) { $("#main").innerHTML = `<div class="notice">No se pudieron cargar los datos base (${esc(e.message)}). Recarga la página.</div>`; return; }
-  try { const h = location.hash.slice(1); if (TABS.some(t => t[0] === h)) ui.tab = h; if (h === "archivos") ui.mode = "files"; } catch (e) { }
+  try { const h = location.hash.slice(1); if (TABS.some(t => t[0] === h)) ui.tab = h; if (h === "archivos") ui.mode = "files"; if (h === "acceso-cliente") ui.mode = "portal"; } catch (e) { }
   render();
   try { caps.downloads = window.claude?.use ? await window.claude.use("downloads") : null; } catch (e) { caps.downloads = null; }
   if (caps.downloads) render();

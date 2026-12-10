@@ -1,11 +1,11 @@
-# Métrica Liga · API (FastAPI + pymssql)
+# GECA LIGA ADS · API (FastAPI + pymssql)
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data
 WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY main.py .
+COPY main.py storage.py portal.py ./
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \

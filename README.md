@@ -1,4 +1,4 @@
-# Métrica Liga
+# GECA LIGA ADS
 
 Aplicación web para cargar los Excel de una jornada (postplays, estáticos y audiencias Kantar), valorar la presencia de marca en las retransmisiones y mostrar a cada cliente sus datos.
 
@@ -8,6 +8,12 @@ Estado: **prototipo funcional**. El cálculo está verificado contra la exportac
 
 - **Investigación** (uso interno): «Cargar datos», pestañas Segundos, Audiencias, Goles, Log A., Log C., Equipos, Partidos, Públicos, Canales, Soportes, Analítica y Fórmulas. Todas las tablas tienen búsqueda, filtros, columnas ocultables, edición por fila (crear, modificar, eliminar) y **Descargar Excel** con lo que se está viendo (respeta los filtros).
 - **Analítica**: tarjetas de Valoración y GRPs (+16 y +4) y tiempo valorado que **se recalculan con los filtros** de la tabla. Columnas con la misma nomenclatura que Segundos: Ctto. TM, Emitido TM, Emitido TV.
+- **Acceso cliente** (menú lateral): réplica del boceto *Acceso cliente GECA LIGA ADS* con sus cuatro pestañas:
+  - *Datos Jornada*: última jornada cargada del cliente, sin filtros de PQ, jornada ni partido.
+  - *Acumulado*: todo lo disponible, con filtro de jornada a jornada, partido, marca…; el encabezado dice qué se está viendo.
+  - *Histórico*: buscador a la carta (feed, anunciante, jornada, local, visitante, soporte) con «Ver en pantalla» y «Exportar Excel».
+  - *Evolución patrocinadores*: gráfico por jornada de un anunciante con el tipo de dato (Ctto. TM, Emitido TM, Emitido TV) y botones para descargar en PDF o JPG y copiar la imagen.
+  - Debajo, la **consulta SQL** de cada pestaña: la parametrizada (`@club`, `@jornada`…) y la misma con los valores actuales, lista para pegar en DBeaver. Las consultas están fijas en `api/portal.py`; el navegador solo envía los valores.
 - **Cargar datos**:
   - Postplays (varios a la vez) y Estáticos (un Excel por jornada; se acumulan, repetir una jornada la reemplaza).
   - Audiencias España: consulta a SQL Server entre **fecha inicio y fecha fin**, con botón **Probar conexión**; o el Excel exportado de Kantar (hoja «Programas»), varios a la vez.
@@ -15,7 +21,7 @@ Estado: **prototipo funcional**. El cálculo está verificado contra la exportac
 - **Archivos** (barra lateral): por jornada, qué postplays (partido y feed), estáticos, audiencias y goles hay cargados, de qué archivo vienen y cuándo se cargaron; qué partidos del calendario faltan. Permite **eliminar un archivo** o **eliminar una jornada** entera eligiendo qué tipos de datos borrar.
 - **Validar jornada** e **In-Situ**.
 - **Vista cliente**: por defecto muestra **la última jornada con datos del cliente**; descarga en Excel del control de presencia y del acumulado.
-- **Datos compartidos**: con el servidor, todo el equipo ve y edita los mismos datos (se guardan en el contenedor `api`).
+- **Datos compartidos en SQL Server**: todo el equipo ve y edita los mismos datos, guardados en tablas `GLA_*` de la base **GECAIKLAN** (ver más abajo).
 
 ## Arquitectura
 
@@ -23,7 +29,7 @@ Estado: **prototipo funcional**. El cálculo está verificado contra la exportac
 navegador ──► web (nginx, puerto 4444) ──► /         app (HTML + JS en módulos)
                                        └─► /api/...  api (FastAPI, Python)
                                                        ├─ SQL Server (pymssql, credenciales en .env)
-                                                       └─ SQLite en el volumen metrica_data (datos de la app)
+                                                       └─ tablas GLA_* en GECAIKLAN (datos de la app)
 ```
 
 ## Despliegue en Ubuntu con Docker (puerto 4444)
@@ -55,6 +61,26 @@ docker compose cp api:/data/metrica.db ./copia_metrica.db   # copia de seguridad
 
 Sin Docker, para probar solo la interfaz: `python3 -m http.server 4444 --directory app`. En ese modo no hay API: los datos se guardan en el navegador y la consulta a SQL Server no está disponible.
 
+## Dónde se guardan los datos
+
+La API crea sola, al arrancar, estas tablas en **GECAIKLAN** (script de referencia en [`docs/tablas_gla.sql`](docs/tablas_gla.sql)):
+
+| Tabla | Contenido |
+|---|---|
+| `GLA_SEGUNDOS` | Presencias: vallas, momentums y estáticos |
+| `GLA_AUDIENCIAS` | Audiencias Kantar por partido, canal y público (España e internacionales) |
+| `GLA_GOLES` | Goles patrocinados |
+| `GLA_CANALES`, `GLA_SOPORTES`, `GLA_PUBLICOS`, `GLA_EQUIPOS`, `GLA_PARTIDOS` | Configuración |
+| `GLA_VALIDACIONES`, `GLA_INSITU` | Jornadas validadas y asistencias |
+| `GLA_LOG_CAMBIOS`, `GLA_LOG_ACCESOS` | Historial |
+| `GLA_ESTADO` | Versión, ajustes y contador interno |
+
+- Al guardar solo se escriben las filas nuevas o cambiadas.
+- La primera vez copia automáticamente los datos que hubiera en el archivo local anterior (`/data/metrica.db`), que se conserva sin tocar.
+- Comprobaciones: `curl -s http://localhost:4444/api/storage/selftest` (permisos y acentos) y `curl -s http://localhost:4444/api/storage` (filas por tabla).
+- Para volver al archivo local: `STORAGE=sqlite` en el `.env` y `docker compose up -d`.
+- Las tablas se pueden consultar directamente, por ejemplo: `SELECT * FROM GECAIKLAN.dbo.GLA_SEGUNDOS WHERE jornada = 1`. Para cambiar datos, mejor desde la app: si se editan las tablas a mano, la app no lo sabe hasta recargar.
+
 ## Estructura
 
 ```
@@ -76,8 +102,9 @@ app/                    Interfaz (la sirve nginx)
     views/formulas.js   Pestaña Fórmulas (LaTeX con KaTeX)
   data/                 Configuración (canales, soportes, públicos, equipos, partidos) y jornada 1 de ejemplo
   vendor/               SheetJS y KaTeX, sin depender de internet
-api/                    Servidor: main.py, requirements.txt, Dockerfile
+api/                    Servidor: main.py (endpoints), storage.py (tablas GLA_*), portal.py (consultas del Acceso cliente), requirements.txt, Dockerfile
 docs/formulas.tex       Metodología de cálculo (compila en Overleaf)
+docs/tablas_gla.sql     Definición de las tablas GLA_* (referencia)
 tests/calc.test.mjs     Prueba del cálculo contra los totales de IKLAN
 Dockerfile              Imagen web (nginx)
 docker-compose.yml      Servicios web + api

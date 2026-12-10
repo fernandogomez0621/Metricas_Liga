@@ -1,4 +1,4 @@
-# Métrica Liga · imagen de producción
+# GECA LIGA ADS · imagen de producción
 # La app es estática (HTML + JS en módulos); nginx la sirve dentro del contenedor en el puerto 80.
 FROM nginx:1.27-alpine
 

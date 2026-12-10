@@ -1,10 +1,16 @@
-"""Métrica Liga · API
+"""GECA LIGA ADS · API
 
 - GET  /api/health              → el servidor responde
 - GET  /api/db/test             → prueba la conexión a SQL Server (credenciales en .env)
 - POST /api/audiencias/espana   → audiencias Kantar España entre dos fechas (consulta de Daniel)
 - GET  /api/state               → datos de la app (compartidos por todo el equipo)
 - PUT  /api/state               → guarda los datos (control de versión para no pisar cambios)
+- GET  /api/storage             → dónde se guardan los datos y cuántas filas hay
+- GET  /api/storage/selftest    → comprueba que se puede escribir en la base de almacenamiento
+- POST /api/portal/consulta     → consultas parametrizadas del Acceso cliente (devuelve también el SQL)
+
+Los datos se guardan en tablas GLA_* de SQL Server (base STORAGE_DB, por defecto GECAIKLAN).
+Con STORAGE=sqlite en el .env se vuelve al archivo local /data/metrica.db.
 """
 import datetime as dt
 import decimal
@@ -15,6 +21,9 @@ import threading
 import time
 
 import pymssql
+
+from storage import Store
+import portal
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -27,10 +36,12 @@ DB = {
     "database": os.getenv("MSSQL_DATABASE", "IAGECA"),
 }
 AUDIENCIAS_DB = os.getenv("AUDIENCIAS_DB", "GECAIKLAN")   # base donde están las vistas EMISW, EMISWT y CADENA_NEW
+STORAGE = os.getenv("STORAGE", "mssql").lower()             # mssql (tablas GLA_* en SQL Server) | sqlite (archivo local)
+STORAGE_DB = os.getenv("STORAGE_DB", AUDIENCIAS_DB)          # base donde se crean las tablas GLA_*
 DATA_DIR = os.getenv("DATA_DIR", "/data")
 STATE_DB = os.path.join(DATA_DIR, "metrica.db")
 
-app = FastAPI(title="Métrica Liga API")
+app = FastAPI(title="GECA LIGA ADS API")
 _lock = threading.Lock()
 
 
@@ -142,19 +153,71 @@ def audiencias_espana(r: Rango):
 
 # ------------------------------------------------------------------ datos compartidos de la app
 def state_conn():
+    """Archivo SQLite local: almacenamiento anterior (y alternativo con STORAGE=sqlite)."""
     os.makedirs(DATA_DIR, exist_ok=True)
     c = sqlite3.connect(STATE_DB)
     c.execute("create table if not exists state (id integer primary key check (id = 1), version integer not null, data text not null, updated_at text not null)")
     return c
 
 
+def sqlite_load():
+    with state_conn() as c:
+        row = c.execute("select version, data, updated_at from state where id = 1").fetchone()
+    return {"version": 0, "state": None} if not row else {"version": row[0], "state": json.loads(row[1]), "updated_at": row[2]}
+
+
+def sqlite_save(state, sent):
+    data = json.dumps(state, ensure_ascii=False)
+    now = dt.datetime.now().isoformat(timespec="seconds")
+    with state_conn() as c:
+        row = c.execute("select version from state where id = 1").fetchone()
+        current = row[0] if row else 0
+        if sent != current:
+            return False, current
+        c.execute("insert into state (id, version, data, updated_at) values (1, ?, ?, ?) "
+                  "on conflict(id) do update set version = excluded.version, data = excluded.data, updated_at = excluded.updated_at",
+                  (current + 1, data, now))
+    return True, current + 1
+
+
+def storage_connect():
+    if not DB["server"] or not DB["user"]:
+        raise RuntimeError("Faltan MSSQL_SERVER / MSSQL_USER en el archivo .env")
+    return pymssql.connect(server=DB["server"], port=DB["port"], user=DB["user"], password=DB["password"],
+                           database=STORAGE_DB, charset="utf8", login_timeout=10, timeout=300, autocommit=False)
+
+
+store = Store(storage_connect, dialect="mssql")
+_ready = {"ok": False, "migrado": None}
+
+
+def ensure_ready():
+    """Crea las tablas GLA_* si no existen y, la primera vez, copia los datos del SQLite anterior."""
+    if _ready["ok"]:
+        return
+    store.ensure_schema()
+    if store.version() == 0 and os.path.exists(STATE_DB):
+        old = sqlite_load()
+        if old["state"]:
+            ok, v, stats = store.save(old["state"], 0)
+            _ready["migrado"] = {"desde": STATE_DB, "version_sqlite": old["version"], "filas": stats}
+    _ready["ok"] = True
+
+
+def fail(e):
+    return JSONResponse({"detail": f"No se pudo acceder a la base de datos {STORAGE_DB}: {err(e)}"}, status_code=503)
+
+
 @app.get("/api/state")
 def get_state():
-    with _lock, state_conn() as c:
-        row = c.execute("select version, data, updated_at from state where id = 1").fetchone()
-    if not row:
-        return {"version": 0, "state": None}
-    return {"version": row[0], "state": json.loads(row[1]), "updated_at": row[2]}
+    with _lock:
+        if STORAGE == "sqlite":
+            return sqlite_load()
+        try:
+            ensure_ready()
+            return store.load()
+        except Exception as e:  # noqa: BLE001
+            return fail(e)
 
 
 @app.put("/api/state")
@@ -163,14 +226,83 @@ async def put_state(request: Request):
     if not isinstance(body, dict) or not isinstance(body.get("state"), dict):
         raise HTTPException(400, "Formato no válido")
     sent = int(body.get("version") or 0)
-    data = json.dumps(body["state"], ensure_ascii=False)
-    now = dt.datetime.now().isoformat(timespec="seconds")
-    with _lock, state_conn() as c:
-        row = c.execute("select version from state where id = 1").fetchone()
-        current = row[0] if row else 0
-        if sent != current:
-            return JSONResponse({"detail": "Otra persona guardó cambios antes", "version": current}, status_code=409)
-        c.execute("insert into state (id, version, data, updated_at) values (1, ?, ?, ?) "
-                  "on conflict(id) do update set version = excluded.version, data = excluded.data, updated_at = excluded.updated_at",
-                  (current + 1, data, now))
-    return {"ok": True, "version": current + 1, "updated_at": now}
+    with _lock:
+        if STORAGE == "sqlite":
+            ok, version = sqlite_save(body["state"], sent)
+            stats = None
+        else:
+            try:
+                ensure_ready()
+                ok, version, stats = store.save(body["state"], sent)
+            except Exception as e:  # noqa: BLE001
+                return fail(e)
+    if not ok:
+        return JSONResponse({"detail": "Otra persona guardó cambios antes", "version": version}, status_code=409)
+    return {"ok": True, "version": version, "cambios": stats}
+
+
+@app.get("/api/storage")
+def storage_info():
+    if STORAGE == "sqlite":
+        st = sqlite_load()
+        return {"backend": "sqlite", "archivo": STATE_DB, "version": st["version"]}
+    try:
+        with _lock:
+            ensure_ready()
+            return {"backend": "mssql", "server": DB["server"], "database": STORAGE_DB, "version": store.version(),
+                    "tablas": store.counts(), "migracion": _ready["migrado"], "renombradas": store.renamed}
+    except Exception as e:  # noqa: BLE001
+        return fail(e)
+
+
+@app.get("/api/storage/selftest")
+def storage_selftest():
+    """Escribe y lee una tabla temporal con acentos y símbolos para comprobar permisos y codificación."""
+    texto = "Ñandú · ¿Atlético? «comillas» 'simples' €"
+    try:
+        conn = storage_connect()
+        try:
+            cur = conn.cursor()
+            cur.execute("CREATE TABLE #ml_prueba (t NVARCHAR(100))")
+            cur.execute("INSERT INTO #ml_prueba (t) VALUES (%s)", (texto,))
+            cur.execute("SELECT t FROM #ml_prueba")
+            leido = cur.fetchone()[0]
+            cur.execute("SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'CREATE TABLE')")
+            crear = cur.fetchone()[0] == 1
+            conn.rollback()
+        finally:
+            conn.close()
+        return {"ok": leido == texto and crear, "database": STORAGE_DB, "texto_igual": leido == texto, "leido": leido, "puede_crear_tablas": crear}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "database": STORAGE_DB, "error": err(e)}
+
+
+# ------------------------------------------------------------------ Acceso cliente
+@app.post("/api/portal/consulta")
+async def portal_consulta(request: Request):
+    """Ejecuta una de las consultas fijas del Acceso cliente y devuelve filas + SQL parametrizado y ejecutado."""
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Formato no válido")
+    try:
+        prep = portal.preparar(str(body.get("vista") or ""), body.get("params") or {})
+    except portal.ErrorConsulta as e:
+        raise HTTPException(400, str(e))
+    base = {"vista": prep["vista"], "database": STORAGE_DB, "sql_parametrizada": prep["parametrizada"],
+            "sql_ejecutada": prep["ejecutada"], "medidas": prep["medidas"],
+            "parametros": [{"nombre": "@" + n, "tipo": t, "valor": prep["valores"][n]} for n, t in prep["spec"]["params"]]}
+    if STORAGE == "sqlite":
+        return JSONResponse({**base, "detail": "Con STORAGE=sqlite las tablas GLA_ de GECAIKLAN no se usan: el Acceso cliente necesita STORAGE=mssql."}, status_code=409)
+    t0 = time.time()
+    try:
+        with _lock:
+            ensure_ready()
+        conn = store.connect()
+        try:
+            columnas, filas = portal.ejecutar(prep, conn, store.dialect)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({**base, "detail": f"No se pudo consultar {STORAGE_DB}: {err(e)}"}, status_code=503)
+    return {**base, "ok": True, "columnas": columnas, "filas": [{k: plain(v) for k, v in f.items()} for f in filas],
+            "ms": round((time.time() - t0) * 1000)}
