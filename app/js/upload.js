@@ -1,7 +1,8 @@
 // Ventana "Cargar datos": postplays, estáticos y audiencias (España por base de datos o Excel de Kantar;
 // internacionales por Excel y país). Volver a cargar un partido, una jornada de estáticos o una
 // audiencia reemplaza lo anterior de eso mismo, sin duplicar; el resto se acumula.
-import { S, persist, nextId, logChange, sortRecords } from "./store.js";
+import { S, persist, nextId, logChange, sortRecords, getTemporada } from "./store.js";
+import { temporadaDeArchivo, nombreTemporada } from "./names.js";
 import { esc, uniq, sortedValues, toast } from "./util.js";
 import { rerender } from "./bus.js";
 import { modal } from "./modals.js";
@@ -146,7 +147,16 @@ function mergeAudiencias(rows) {
 export async function processUploads(files, pais = "EUROPA") {
   const rep = [];
   const fail = (tipo, f, e) => rep.push({ tipo, archivo: f.name, detalle: "—", ins: 0, issues: ["No se pudo leer el archivo: " + e.message] });
+  // Un archivo cuyo nombre indica otra temporada no se carga en la que está abierta.
+  const otraTemporada = (tipo, f) => {
+    const t = temporadaDeArchivo(f.name), cur = getTemporada();
+    if (!t || t === cur) return false;
+    rep.push({ tipo, archivo: f.name, detalle: "Temporada " + nombreTemporada(t), ins: 0,
+      issues: [`El nombre del archivo indica la temporada ${nombreTemporada(t)} y estás en ${nombreTemporada(cur)}. No se ha cargado: elige ${nombreTemporada(t)} en el menú «Temporada» y súbelo de nuevo.`] });
+    return true;
+  };
   for (const f of files.newevents || []) {
+    if (otraTemporada("Postplay", f)) continue;
     try {
       const p = parsePostplay(f.name, await readWorkbook(f));
       if (p.partido) {
@@ -161,6 +171,7 @@ export async function processUploads(files, pais = "EUROPA") {
     } catch (e) { fail("Postplay", f, e); }
   }
   for (const f of files.soportes || []) {
+    if (otraTemporada("Estáticos", f)) continue;
     try {
       const p = parseEstaticos(f.name, await readWorkbook(f));
       const js = uniq(p.records.map(r => r.jornada));
@@ -172,6 +183,7 @@ export async function processUploads(files, pais = "EUROPA") {
   }
   const audiencias = async (list, ambito, tipo) => {
     for (const f of list || []) {
+      if (otraTemporada(tipo, f)) continue;
       try {
         const wb = await readWorkbook(f);
         const p = isKantarWorkbook(wb) ? parseKantar(f.name, wb, ambito) : parseAudiencias(f.name, wb);

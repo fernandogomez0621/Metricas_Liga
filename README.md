@@ -81,6 +81,15 @@ La API crea sola, al arrancar, estas tablas en **GECAIKLAN** (script de referenc
 - Para volver al archivo local: `STORAGE=sqlite` en el `.env` y `docker compose up -d`.
 - Las tablas se pueden consultar directamente, por ejemplo: `SELECT * FROM GECAIKLAN.dbo.GLA_SEGUNDOS WHERE jornada = 1`. Para cambiar datos, mejor desde la app: si se editan las tablas a mano, la app no lo sabe hasta recargar.
 
+## Temporadas
+
+- Cada temporada tiene sus propios datos: segundos, audiencias, goles, validaciones, historial y también su configuración (calendario, canales y costes, soportes, equipos, públicos). Todas las tablas `GLA_` llevan la columna `temporada` (`2627` = 2026/2027) y la lista está en `GLA_TEMPORADAS`.
+- El menú «Temporada» elige qué temporada se ve y se edita. «＋ Crear …» crea la siguiente vacía, copiando la configuración de la actual; **el calendario queda vacío** y hay que cargarlo (pestaña Partidos) antes de subir archivos.
+- Al subir un archivo, la temporada se lee del nombre (`POSTPLAY_2627_…`, `ESTATICOS_2627_…`, `…_J2_2627.xlsx` o la fecha `260815.` de los postplays). Si no coincide con la elegida en el menú, el archivo no se carga y se avisa.
+- Los archivos se guardan con nombre estándar: `260815.Alaves-Getafe_J1_NACIONAL_TM_IK.xlsx` → `POSTPLAY_2627_LIGA_J1_Alaves-Getafe_NACIONAL.xlsx`; `Estaticos Jornada 1.xlsx` → `ESTATICOS_2627_LIGA_J1.xlsx`. Los ya cargados se renombran solos.
+- Lo que había antes de existir las temporadas pasa a `TEMPORADA_INICIAL` (por defecto `2627`) en el primer arranque.
+- Las consultas del Acceso cliente llevan el parámetro `@temporada`.
+
 ## Estructura
 
 ```

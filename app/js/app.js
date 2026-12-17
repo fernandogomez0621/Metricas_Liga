@@ -1,5 +1,6 @@
 // Arranque y marco de la aplicación: menú lateral, barra superior, pestañas y navegación.
-import { S, initStore, persist, resetDemo, resetEmpty, logAccess, storeMode } from "./store.js";
+import { S, initStore, persist, resetDemo, resetEmpty, logAccess, storeMode, getTemporada, getTemporadas, switchTemporada } from "./store.js";
+import { nombreTemporada, siguienteTemporada } from "./names.js";
 import { esc, nf0, toast } from "./util.js";
 import { setRender, caps } from "./bus.js";
 import { modal, armDelete } from "./modals.js";
@@ -8,14 +9,42 @@ import { validarModal, insituModal } from "./jornadas.js";
 import { TABS, tabCounts, renderInternal } from "./views/internal.js";
 import { renderClient, viewAsOptions, resetClientFilters } from "./views/client.js";
 import { renderArchivos } from "./views/archivos.js";
-import { renderPortal } from "./views/portal.js";
+import { renderPortal, resetPortal } from "./views/portal.js";
 import { analitica } from "./calc.js";
 import * as api from "./api.js";
 
 const ui = { mode: "int", tab: "segundos", viewAs: "" };
 const $ = s => document.querySelector(s);
 
+/** Selector de temporada del menú: las temporadas guardadas y, al final, la opción de crear la siguiente. */
+function renderSeason() {
+  const sel = $("#season"), cur = getTemporada();
+  const ts = [...new Set([...getTemporadas().map(t => t.temporada), cur])].sort();
+  const next = siguienteTemporada(ts.at(-1));
+  sel.innerHTML = ts.map(t => `<option value="${t}" ${t === cur ? "selected" : ""}>${nombreTemporada(t)}</option>`).join("")
+    + (storeMode() === "server" ? `<option value="new:${next}">＋ Crear ${nombreTemporada(next)}</option>` : "");
+}
+
+async function changeSeason(t) {
+  const main = $("#main"); main.innerHTML = `<p class="loading">Cargando la temporada ${nombreTemporada(t)}…</p>`;
+  try { await switchTemporada(t); }
+  catch (e) { toast("No se pudo cargar la temporada: " + e.message); }
+  resetPortal(); resetClientFilters(); ui.viewAs = "";
+  render();
+  toast(`Temporada ${nombreTemporada(getTemporada())}`);
+}
+
+function newSeasonModal(t) {
+  const m = modal({ title: `Crear la temporada ${nombreTemporada(t)}`, body: `
+    <p>Se crea vacía, con la misma configuración que ${nombreTemporada(getTemporada())}: canales y costes GRP, soportes y coeficientes, equipos y públicos. Después se puede cambiar.</p>
+    <p><b>El calendario (pestaña Partidos) queda vacío</b>: hay que cargar los partidos de la temporada nueva antes de subir archivos, porque los Excel se asignan a un partido del calendario.</p>
+    <p>Los datos de ${nombreTemporada(getTemporada())} no cambian: se pueden volver a ver eligiéndola en el menú.</p>`,
+    footer: `<span class="sp"></span><button class="btn" data-close>Cancelar</button><button class="btn primary" id="ns-go">Crear ${nombreTemporada(t)}</button>` });
+  m.root.querySelector("#ns-go").onclick = () => { m.close(); changeSeason(t); };
+}
+
 function render() {
+  renderSeason();
   document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-current", b.dataset.mode === ui.mode ? "page" : "false"));
   $("#int-actions").hidden = ui.mode === "cli" || ui.mode === "portal";
   $("#cli-actions").hidden = ui.mode !== "cli";
@@ -54,7 +83,7 @@ function optionsModal() {
     const el = m.root.querySelector("#o-storage"); if (!el || !r.ok) return;
     const b = r.body;
     el.textContent = b.backend === "mssql"
-      ? `Base de datos: SQL Server ${b.server}, base ${b.database} (tablas GLA_…): ${b.tablas ? b.tablas.GLA_SEGUNDOS : "?"} registros de segundos y ${b.tablas ? b.tablas.GLA_AUDIENCIAS : "?"} de audiencias.`
+      ? `Base de datos: SQL Server ${b.server}, base ${b.database} (tablas GLA_…). Temporadas: ${(b.temporadas || []).map(t => `${t.nombre} (${nf0.format(t.registros)} registros)`).join(", ") || "—"}. Ahora ves ${nombreTemporada(getTemporada())}.`
       : `Base de datos: archivo local del servidor (${b.archivo}).`;
   }).catch(() => {});
   m.root.querySelector("#o-demo").onclick = () => { resetDemo(); m.close(); render(); toast("Datos de ejemplo cargados"); };
@@ -73,6 +102,11 @@ function wire() {
   $("#b-validar").onclick = validarModal;
   $("#b-insitu").onclick = insituModal;
   $("#b-options").onclick = optionsModal;
+  $("#season").onchange = e => {
+    const v = e.target.value;
+    if (v.startsWith("new:")) { renderSeason(); newSeasonModal(v.slice(4)); }
+    else changeSeason(v);
+  };
 }
 
 async function start() {
@@ -87,4 +121,4 @@ async function start() {
 start();
 
 // Acceso para pruebas automáticas.
-window.__metrica = { get state() { return S; }, analitica, render };
+window.__metrica = { get state() { return S; }, analitica, render, get temporada() { return getTemporada(); } };

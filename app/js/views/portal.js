@@ -1,7 +1,7 @@
 // Acceso cliente: réplica del boceto «Acceso cliente GECA LIGA ADS» (4 pestañas) y, debajo,
 // la consulta SQL parametrizada que usa cada pestaña y la misma consulta con los valores puestos.
 // Los datos salen de las tablas GLA_* de GECAIKLAN a través de POST /api/portal/consulta.
-import { S, storeMode, flush } from "../store.js";
+import { S, storeMode, flush, getTemporada } from "../store.js";
 import { esc, nf0, toast } from "../util.js";
 import { caps } from "../bus.js";
 import { canExport, exportXlsx } from "../exporter.js";
@@ -25,6 +25,13 @@ const P = {
   res: {}, loading: {}, error: {}, sort: {}, page: {},
 };
 let mounted = null;
+
+/** Al cambiar de temporada se olvidan los resultados y filtros anteriores. */
+export function resetPortal() {
+  P.club = ""; P.clientes = null; P.opciones = null; P.opcionesKey = ""; P.hist = null;
+  P.f = { jornada: {}, acumulado: {}, historico: {}, evolucion: { feed: null, medidas: P.f.evolucion.medidas } };
+  P.res = {}; P.loading = {}; P.error = {}; P.page = {};
+}
 
 const opt = (vals, cur, all) => (all ? `<option value="">${esc(all)}</option>` : "") + vals.map(v => `<option value="${esc(v)}" ${String(v) === String(cur ?? "") ? "selected" : ""}>${esc(v)}</option>`).join("");
 const rangeOpt = (vals, cur, word) => `<option value="">${word}</option>` + vals.map(v => `<option value="${esc(v)}" ${String(v) === String(cur ?? "") ? "selected" : ""}>${word} J${esc(v)}</option>`).join("");
@@ -53,7 +60,7 @@ async function query(slot, vista, params) {
 // ------------------------------------------------------------------ parámetros de cada pestaña
 function lastJornada() { const j = distinct(P.opciones || [], "jornada"); return j.at(-1) ?? null; }
 function paramsFor(tab) {
-  const f = P.f[tab], base = { club: P.club, solo_validadas: P.solo };
+  const f = P.f[tab], base = { temporada: getTemporada(), club: P.club, solo_validadas: P.solo };
   if (tab === "jornada") return { ...base, jornada: lastJornada(), ...clean(f) };
   if (tab === "acumulado") return { ...base, ...clean(f) };
   if (tab === "evolucion") {
@@ -72,9 +79,10 @@ export function renderPortal(main) {
     return;
   }
   if (!P.clientes) {
-    query("clientes", "clientes", { solo_validadas: P.solo });
+    const pc = { temporada: getTemporada(), solo_validadas: P.solo };
+    query("clientes", "clientes", pc);
     const r = P.res.clientes;
-    if (r && r.key === "clientes" + JSON.stringify({ solo_validadas: P.solo })) P.clientes = r.filas || [];
+    if (r && r.key === "clientes" + JSON.stringify(pc)) P.clientes = r.filas || [];
   }
   const clientes = P.clientes || [];
   if (P.clientes && !P.club && clientes.length) {
@@ -82,10 +90,10 @@ export function renderPortal(main) {
     P.club = (equipos[0] || clientes[0]).pq;
   }
   if (P.club) {
-    const k = P.club + "|" + P.solo;
-    if (P.opcionesKey !== k) { P.opciones = null; query("opciones", "opciones", { club: P.club, solo_validadas: P.solo }); }
+    const k = getTemporada() + "|" + P.club + "|" + P.solo, po = { temporada: getTemporada(), club: P.club, solo_validadas: P.solo };
+    if (P.opcionesKey !== k) { P.opciones = null; query("opciones", "opciones", po); }
     const r = P.res.opciones;
-    if (r && r.key === "opciones" + JSON.stringify({ club: P.club, solo_validadas: P.solo })) { P.opciones = r.filas || []; P.opcionesKey = k; }
+    if (r && r.key === "opciones" + JSON.stringify(po)) { P.opciones = r.filas || []; P.opcionesKey = k; }
   }
 
   const club = teamName(P.club);
@@ -109,6 +117,7 @@ export function renderPortal(main) {
   <div class="pt-preview">
     <span class="eyebrow">Vista previa interna</span>
     <label class="inline-select">Cliente <select id="pt-club">${clientes.map(c => `<option value="${esc(c.pq)}" ${c.pq === P.club ? "selected" : ""}>${esc(c.pq)}${teamName(c.pq) ? " · " + esc(teamName(c.pq).corto) : ""}</option>`).join("")}</select></label>
+    <span class="chip seg">Temporada ${esc(getTemporada().slice(0, 2))}/${esc(getTemporada().slice(2))}</span>
     <label class="pt-check"><input type="checkbox" id="pt-solo" ${P.solo ? "checked" : ""}> Solo jornadas validadas</label>
     <span class="caption">El cliente entra ya identificado: no ve este selector ni la consulta SQL.</span>
   </div>
@@ -400,7 +409,7 @@ function wire(main) {
 
 function histParams() {
   const f = P.f.historico;
-  return { club: P.club, solo_validadas: P.solo, ...clean({ ...f, jornada: f.jornada ? +f.jornada : null }) };
+  return { temporada: getTemporada(), club: P.club, solo_validadas: P.solo, ...clean({ ...f, jornada: f.jornada ? +f.jornada : null }) };
 }
 
 function resetFilters() {

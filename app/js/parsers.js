@@ -5,7 +5,21 @@ import { norm, clean, isNum, uniq } from "./util.js";
 import { feedName, anunciante, soporteOf, canalOf, findPartido } from "./masters.js";
 
 const XLSX = () => window.XLSX;
-const rowsOf = wb => XLSX().utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null, blankrows: true });
+const rowsOf = (wb, sheet) => XLSX().utils.sheet_to_json(wb.Sheets[sheet ?? wb.SheetNames[0]], { header: 1, raw: true, defval: null, blankrows: true });
+
+/** Busca en todas las hojas la fila de títulos que contiene las columnas pedidas (comparadas sin mayúsculas ni tildes).
+ *  Devuelve { sheet, rows, header } o null. Sirve para libros con una hoja de listas delante de la de datos. */
+function findTable(wb, needed, maxScan = 15) {
+  const want = needed.map(norm);
+  for (const sheet of wb.SheetNames) {
+    const rows = rowsOf(wb, sheet);
+    for (let i = 0; i < Math.min(rows.length, maxScan); i++) {
+      const h = (rows[i] || []).map(norm);
+      if (want.every(w => h.includes(w))) return { sheet, rows: rows.slice(i), header: rows[i] };
+    }
+  }
+  return null;
+}
 const colIdx = letters => [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
 
 export async function readWorkbook(file) {
@@ -95,7 +109,15 @@ export function parsePostplay(name, wb) {
 /** Excel de estáticos de la jornada: una fila por soporte, anunciante y feed con "Tiempo en segundos". */
 export function parseEstaticos(name, wb) {
   const out = { records: [], issues: [] };
-  const rows = rowsOf(wb), H = (rows[0] || []).map(clean);
+  // La hoja de datos puede no ser la primera (p. ej. una hoja «LISTA» con los desplegables delante).
+  const t = findTable(wb, ["Anunciante", "Tiempo en segundos", "Equipo Local", "Equipo Visitante"]);
+  if (!t) { out.issues.push(`No encuentro en ninguna hoja la tabla de estáticos (columnas Jornada, Equipo Local, Equipo Visitante, Soporte, Cliente, Anunciante, Tiempo en segundos…). Hojas del archivo: ${wb.SheetNames.join(", ")}.`); return out; }
+  const rows = t.rows;
+  // Títulos comparados sin mayúsculas ni tildes: «ANUNCIANTE» o «Tiempo en Segundos» también valen.
+  const CANON = ["Jornada", "Competición", "Partido", "Equipo Local", "Equipo Visitante", "Feed", "Soporte", "Sub Soporte - 1", "Sub Soporte - 2",
+    "Cliente", "Anunciante", "Nombre archivo", "Presencias", "Tiempo en horas", "Tiempo en segundos", "Incidencias", "Anotaciones"];
+  const byNorm = new Map(CANON.map(c => [norm(c), c]));
+  const H = (t.header || []).map(h => byNorm.get(norm(h)) || clean(h));
   for (let i = 1; i < rows.length; i++) {
     const d = {}; H.forEach((h, j) => { if (h) d[h] = clean(rows[i][j]); });
     if (!d["Anunciante"]) continue;

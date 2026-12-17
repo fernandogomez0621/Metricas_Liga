@@ -23,6 +23,7 @@ import time
 import pymssql
 
 from storage import Store
+import storage
 import portal
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -38,6 +39,7 @@ DB = {
 AUDIENCIAS_DB = os.getenv("AUDIENCIAS_DB", "GECAIKLAN")   # base donde están las vistas EMISW, EMISWT y CADENA_NEW
 STORAGE = os.getenv("STORAGE", "mssql").lower()             # mssql (tablas GLA_* en SQL Server) | sqlite (archivo local)
 STORAGE_DB = os.getenv("STORAGE_DB", AUDIENCIAS_DB)          # base donde se crean las tablas GLA_*
+TEMPORADA_INICIAL = os.getenv("TEMPORADA_INICIAL", "2627")     # temporada de los datos cargados antes de existir las temporadas
 DATA_DIR = os.getenv("DATA_DIR", "/data")
 STATE_DB = os.path.join(DATA_DIR, "metrica.db")
 
@@ -187,7 +189,7 @@ def storage_connect():
                            database=STORAGE_DB, charset="utf8", login_timeout=10, timeout=300, autocommit=False)
 
 
-store = Store(storage_connect, dialect="mssql")
+store = Store(storage_connect, dialect="mssql", temporada_inicial=TEMPORADA_INICIAL)
 _ready = {"ok": False, "migrado": None}
 
 
@@ -196,10 +198,10 @@ def ensure_ready():
     if _ready["ok"]:
         return
     store.ensure_schema()
-    if store.version() == 0 and os.path.exists(STATE_DB):
+    if not store.any_version() and os.path.exists(STATE_DB):
         old = sqlite_load()
         if old["state"]:
-            ok, v, stats = store.save(old["state"], 0)
+            ok, v, stats = store.save(old["state"], 0, TEMPORADA_INICIAL)
             _ready["migrado"] = {"desde": STATE_DB, "version_sqlite": old["version"], "filas": stats}
     _ready["ok"] = True
 
@@ -208,14 +210,36 @@ def fail(e):
     return JSONResponse({"detail": f"No se pudo acceder a la base de datos {STORAGE_DB}: {err(e)}"}, status_code=503)
 
 
+def temporada_param(t):
+    t = str(t or TEMPORADA_INICIAL).strip()
+    if not storage.temporada_valida(t):
+        raise HTTPException(400, f"Temporada no válida: {t} (se espera p. ej. 2627)")
+    return t
+
+
+@app.get("/api/temporadas")
+def get_temporadas():
+    """Temporadas guardadas (GLA_TEMPORADAS) y la que corresponde a la fecha de hoy."""
+    hoy = storage.temporada_de_fecha(dt.date.today())
+    if STORAGE == "sqlite":
+        return {"temporadas": [{**storage.temporada_info(TEMPORADA_INICIAL), "registros": None, "version": None}], "actual": hoy, "inicial": TEMPORADA_INICIAL}
+    try:
+        with _lock:
+            ensure_ready()
+            return {"temporadas": store.temporadas(), "actual": hoy, "inicial": TEMPORADA_INICIAL}
+    except Exception as e:  # noqa: BLE001
+        return fail(e)
+
+
 @app.get("/api/state")
-def get_state():
+def get_state(temporada: str = None):
+    t = temporada_param(temporada)
     with _lock:
         if STORAGE == "sqlite":
             return sqlite_load()
         try:
             ensure_ready()
-            return store.load()
+            return store.load(t)
         except Exception as e:  # noqa: BLE001
             return fail(e)
 
@@ -226,6 +250,7 @@ async def put_state(request: Request):
     if not isinstance(body, dict) or not isinstance(body.get("state"), dict):
         raise HTTPException(400, "Formato no válido")
     sent = int(body.get("version") or 0)
+    t = temporada_param(body.get("temporada"))
     with _lock:
         if STORAGE == "sqlite":
             ok, version = sqlite_save(body["state"], sent)
@@ -233,12 +258,12 @@ async def put_state(request: Request):
         else:
             try:
                 ensure_ready()
-                ok, version, stats = store.save(body["state"], sent)
+                ok, version, stats = store.save(body["state"], sent, t)
             except Exception as e:  # noqa: BLE001
                 return fail(e)
     if not ok:
         return JSONResponse({"detail": "Otra persona guardó cambios antes", "version": version}, status_code=409)
-    return {"ok": True, "version": version, "cambios": stats}
+    return {"ok": True, "version": version, "cambios": stats, "temporada": t}
 
 
 @app.get("/api/storage")
@@ -249,8 +274,9 @@ def storage_info():
     try:
         with _lock:
             ensure_ready()
-            return {"backend": "mssql", "server": DB["server"], "database": STORAGE_DB, "version": store.version(),
-                    "tablas": store.counts(), "migracion": _ready["migrado"], "renombradas": store.renamed}
+            return {"backend": "mssql", "server": DB["server"], "database": STORAGE_DB, "temporadas": store.temporadas(),
+                    "tablas": store.counts(), "migracion": _ready["migrado"], "renombradas": store.renamed,
+                    "migracion_temporada": store.migracion_temporada}
     except Exception as e:  # noqa: BLE001
         return fail(e)
 

@@ -8,7 +8,10 @@ El navegador solo envía el nombre de la vista y los valores de los parámetros:
               Así lo que se muestra es exactamente lo que se ejecuta.
 - `ejecutada`: el mismo texto con los valores ya puestos (para copiarlo en DBeaver).
 """
+import re
+
 NV = "NVARCHAR(400)"
+TEMP = "NVARCHAR(10)"
 INT = "INT"
 
 # Medidas que se pueden pedir en la evolución (lista cerrada: el nombre nunca viene del navegador tal cual)
@@ -20,7 +23,8 @@ MEDIDAS = {
 
 VALIDADAS = """  AND (@solo_validadas = 0 OR EXISTS (
         SELECT 1 FROM dbo.GLA_VALIDACIONES AS v
-        WHERE v.jornada = CAST(s.jornada AS NVARCHAR(20))
+        WHERE v.temporada = s.temporada
+          AND v.jornada = CAST(s.jornada AS NVARCHAR(20))
           AND v.grupo = CASE WHEN s.feed = 'NACIONAL' THEN 'NACIONAL' ELSE 'INTERNACIONAL' END))"""
 
 COLUMNAS_TABLA = """SELECT s.feed            AS feed,
@@ -45,30 +49,33 @@ BUSCAR = """  AND (@buscar IS NULL
 VISTAS = {
     # Lista de clientes (PQ) con datos: solo para el selector de la vista previa interna
     "clientes": {
-        "params": [("solo_validadas", INT)],
+        "params": [("temporada", TEMP), ("solo_validadas", INT)],
         "cuerpo": f"""SELECT s.pq AS pq, MAX(s.jornada) AS ultima_jornada, COUNT(*) AS registros
 FROM dbo.GLA_SEGUNDOS AS s
-WHERE s.pq IS NOT NULL
+WHERE s.temporada = @temporada
+  AND s.pq IS NOT NULL
 {VALIDADAS}
 GROUP BY s.pq
 ORDER BY s.pq;""",
     },
     # Valores disponibles para los desplegables del cliente
     "opciones": {
-        "params": [("club", NV), ("solo_validadas", INT)],
+        "params": [("temporada", TEMP), ("club", NV), ("solo_validadas", INT)],
         "cuerpo": f"""SELECT DISTINCT s.jornada, s.partido, s.equipo_local, s.equipo_visitante, s.feed,
        s.anunciante, s.soporte, s.tipo_entrada, s.tipo_momentum AS tipo
 FROM dbo.GLA_SEGUNDOS AS s
-WHERE s.pq = @club
+WHERE s.temporada = @temporada
+  AND s.pq = @club
 {VALIDADAS}
 ORDER BY s.jornada, s.partido;""",
     },
     # Datos Jornada: por defecto la última jornada cargada del cliente
     "jornada": {
-        "params": [("club", NV), ("jornada", INT), ("feed", NV), ("anunciante", NV), ("soporte", NV),
+        "params": [("temporada", TEMP), ("club", NV), ("jornada", INT), ("feed", NV), ("anunciante", NV), ("soporte", NV),
                    ("tipo_entrada", NV), ("tipo", NV), ("buscar", NV), ("solo_validadas", INT)],
         "cuerpo": f"""{COLUMNAS_TABLA}
-WHERE s.pq = @club
+WHERE s.temporada = @temporada
+  AND s.pq = @club
   AND s.jornada = @jornada
   AND (@feed IS NULL OR s.feed = @feed)
   AND (@anunciante IS NULL OR s.anunciante = @anunciante)
@@ -82,11 +89,12 @@ ORDER BY CASE WHEN s.feed = 'NACIONAL' THEN 0 ELSE 1 END, s.feed, s.anunciante, 
     },
     # Acumulado: por defecto todo lo disponible; se puede acotar de jornada a jornada, partido, marca…
     "acumulado": {
-        "params": [("club", NV), ("jornada_desde", INT), ("jornada_hasta", INT), ("partido", NV), ("feed", NV),
+        "params": [("temporada", TEMP), ("club", NV), ("jornada_desde", INT), ("jornada_hasta", INT), ("partido", NV), ("feed", NV),
                    ("anunciante", NV), ("soporte", NV), ("tipo_entrada", NV), ("tipo", NV), ("buscar", NV),
                    ("solo_validadas", INT)],
         "cuerpo": f"""{COLUMNAS_TABLA}
-WHERE s.pq = @club
+WHERE s.temporada = @temporada
+  AND s.pq = @club
   AND (@jornada_desde IS NULL OR s.jornada >= @jornada_desde)
   AND (@jornada_hasta IS NULL OR s.jornada <= @jornada_hasta)
   AND (@partido IS NULL OR s.partido = @partido)
@@ -102,10 +110,11 @@ ORDER BY s.jornada, s.partido, CASE WHEN s.feed = 'NACIONAL' THEN 0 ELSE 1 END, 
     },
     # Histórico: búsqueda a la carta (feed, anunciante, jornada, local, visitante, soporte)
     "historico": {
-        "params": [("club", NV), ("feed", NV), ("anunciante", NV), ("jornada", INT), ("local", NV),
+        "params": [("temporada", TEMP), ("club", NV), ("feed", NV), ("anunciante", NV), ("jornada", INT), ("local", NV),
                    ("visitante", NV), ("soporte", NV), ("solo_validadas", INT)],
         "cuerpo": f"""{COLUMNAS_TABLA}
-WHERE s.pq = @club
+WHERE s.temporada = @temporada
+  AND s.pq = @club
   AND (@feed IS NULL OR s.feed = @feed)
   AND (@anunciante IS NULL OR s.anunciante = @anunciante)
   AND (@jornada IS NULL OR s.jornada = @jornada)
@@ -118,11 +127,12 @@ ORDER BY s.jornada, s.partido, CASE WHEN s.feed = 'NACIONAL' THEN 0 ELSE 1 END, 
     },
     # Evolución patrocinadores: segundos por jornada de un anunciante (las medidas se eligen en pantalla)
     "evolucion": {
-        "params": [("club", NV), ("anunciante", NV), ("feed", NV), ("soporte", NV), ("solo_validadas", INT)],
+        "params": [("temporada", TEMP), ("club", NV), ("anunciante", NV), ("feed", NV), ("soporte", NV), ("solo_validadas", INT)],
         "cuerpo": f"""SELECT s.jornada AS jornada,
 {{medidas}}
 FROM dbo.GLA_SEGUNDOS AS s
-WHERE s.pq = @club
+WHERE s.temporada = @temporada
+  AND s.pq = @club
   AND (@anunciante IS NULL OR s.anunciante = @anunciante)
   AND (@feed IS NULL OR s.feed = @feed)
   AND (@soporte IS NULL OR s.soporte = @soporte)
@@ -173,6 +183,8 @@ def preparar(vista: str, params: dict):
         elif nombre == "buscar" and v not in (None, ""):
             v = "%" + str(v).strip()[:100] + "%"
         valores[nombre] = _valor(v, tipo)
+    if not valores.get("temporada") or not re.fullmatch(r"\d{4}", valores["temporada"]):
+        raise ErrorConsulta("Falta la temporada (p. ej. 2627)")
     if "club" in valores and not valores["club"]:
         raise ErrorConsulta("Falta el cliente (PQ)")
     if vista == "jornada" and valores["jornada"] is None:
