@@ -1,6 +1,6 @@
 // Arranque y marco de la aplicación: menú lateral, barra superior, pestañas y navegación.
 import { S, initStore, persist, resetDemo, resetEmpty, logAccess, storeMode, getTemporada, getTemporadas, switchTemporada } from "./store.js";
-import { nombreTemporada, siguienteTemporada } from "./names.js";
+import { nombreTemporada } from "./names.js";
 import { esc, nf0, toast } from "./util.js";
 import { setRender, caps } from "./bus.js";
 import { modal, armDelete } from "./modals.js";
@@ -20,27 +20,19 @@ const $ = s => document.querySelector(s);
 function renderSeason() {
   const sel = $("#season"), cur = getTemporada();
   const ts = [...new Set([...getTemporadas().map(t => t.temporada), cur])].sort();
-  const next = siguienteTemporada(ts.at(-1));
-  sel.innerHTML = ts.map(t => `<option value="${t}" ${t === cur ? "selected" : ""}>${nombreTemporada(t)}</option>`).join("")
-    + (storeMode() === "server" ? `<option value="new:${next}">＋ Crear ${nombreTemporada(next)}</option>` : "");
+  sel.innerHTML = ts.map(t => `<option value="${t}" ${t === cur ? "selected" : ""}>${nombreTemporada(t)}</option>`).join("");
+  sel.title = "Las temporadas se crean solas al subir el primer archivo de cada una (la temporada va en el nombre del archivo)";
+  // si la temporada cambió (desde el menú o porque se subieron archivos de otra), se olvidan filtros y resultados de la anterior
+  if (cur !== lastSeason) { if (lastSeason) { resetPortal(); resetClientFilters(); ui.viewAs = ""; } lastSeason = cur; }
 }
+let lastSeason = null;
 
 async function changeSeason(t) {
   const main = $("#main"); main.innerHTML = `<p class="loading">Cargando la temporada ${nombreTemporada(t)}…</p>`;
   try { await switchTemporada(t); }
   catch (e) { toast("No se pudo cargar la temporada: " + e.message); }
-  resetPortal(); resetClientFilters(); ui.viewAs = "";
   render();
   toast(`Temporada ${nombreTemporada(getTemporada())}`);
-}
-
-function newSeasonModal(t) {
-  const m = modal({ title: `Crear la temporada ${nombreTemporada(t)}`, body: `
-    <p>Se crea vacía, con la misma configuración que ${nombreTemporada(getTemporada())}: canales y costes GRP, soportes y coeficientes, equipos y públicos. Después se puede cambiar.</p>
-    <p><b>El calendario (pestaña Partidos) queda vacío</b>: hay que cargar los partidos de la temporada nueva antes de subir archivos, porque los Excel se asignan a un partido del calendario.</p>
-    <p>Los datos de ${nombreTemporada(getTemporada())} no cambian: se pueden volver a ver eligiéndola en el menú.</p>`,
-    footer: `<span class="sp"></span><button class="btn" data-close>Cancelar</button><button class="btn primary" id="ns-go">Crear ${nombreTemporada(t)}</button>` });
-  m.root.querySelector("#ns-go").onclick = () => { m.close(); changeSeason(t); };
 }
 
 function render() {
@@ -102,11 +94,7 @@ function wire() {
   $("#b-validar").onclick = validarModal;
   $("#b-insitu").onclick = insituModal;
   $("#b-options").onclick = optionsModal;
-  $("#season").onchange = e => {
-    const v = e.target.value;
-    if (v.startsWith("new:")) { renderSeason(); newSeasonModal(v.slice(4)); }
-    else changeSeason(v);
-  };
+  $("#season").onchange = e => changeSeason(e.target.value);
 }
 
 async function start() {

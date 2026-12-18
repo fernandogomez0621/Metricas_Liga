@@ -223,6 +223,7 @@ input[type=date] { background: var(--surface); border: 1px solid var(--line-stro
 .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; }
 .checks label { display: flex; gap: 6px; align-items: center; font-family: var(--f-num); font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r-sm); cursor: pointer; position: relative; }
 .checks label.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.checks label.half { border-style: dashed; border-color: var(--accent); color: var(--accent); }
 .checks .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); margin-left: auto; }
 .checks.copa { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
 .checks.copa label { font-family: var(--f-ui); font-size: 12.5px; }

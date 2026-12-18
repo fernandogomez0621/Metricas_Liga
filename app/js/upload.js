@@ -1,7 +1,7 @@
 // Ventana "Cargar datos": postplays, estáticos y audiencias (España por base de datos o Excel de Kantar;
 // internacionales por Excel y país). Volver a cargar un partido, una jornada de estáticos o una
 // audiencia reemplaza lo anterior de eso mismo, sin duplicar; el resto se acumula.
-import { S, persist, nextId, logChange, sortRecords, getTemporada } from "./store.js";
+import { S, persist, nextId, logChange, sortRecords, getTemporada, getTemporadas, switchTemporada } from "./store.js";
 import { temporadaDeArchivo, nombreTemporada } from "./names.js";
 import { esc, uniq, sortedValues, toast } from "./util.js";
 import { rerender } from "./bus.js";
@@ -86,8 +86,22 @@ export function uploadModal() {
   const go = m.root.querySelector("#up-go");
   go.onclick = async () => {
     go.disabled = true; go.textContent = "Procesando…";
+    // La temporada sale del nombre de los archivos: si todos son de otra temporada, la app se cambia a ella
+    // (y la crea, con la configuración de la actual, si aún no existe) antes de cargarlos.
+    let nota = "";
+    const temps = [...new Set(Object.values(files).flat().map(f => temporadaDeArchivo(f.name)).filter(Boolean))];
+    if (temps.length === 1 && temps[0] !== getTemporada()) {
+      const t = temps[0], existia = getTemporadas().some(x => x.temporada === t && x.version > 0);
+      try {
+        await switchTemporada(t);
+        nota = existia ? `Los archivos son de la temporada ${nombreTemporada(t)}: la app se ha cambiado a esa temporada para cargarlos.`
+          : `Los archivos son de la temporada ${nombreTemporada(t)}, que no existía: se ha creado con la configuración de la anterior (canales, soportes, equipos, públicos). <b>El calendario de la temporada nueva está vacío</b>: si algún postplay dice «Partido no encontrado», carga los partidos en Investigación → Partidos y vuelve a subirlo.`;
+      } catch (e) { nota = `No se pudo cambiar a la temporada ${nombreTemporada(t)}: ${esc(e.message)}`; }
+    } else if (temps.length > 1) {
+      nota = `En esta carga hay archivos de varias temporadas (${temps.map(nombreTemporada).join(", ")}). Se cargan solo los de ${nombreTemporada(getTemporada())}; sube los demás por separado.`;
+    }
     const rep = await processUploads(files, m.root.querySelector("#pais").value);
-    report.innerHTML = reportHtml(rep);
+    report.innerHTML = (nota ? `<div class="notice">${nota}</div>` : "") + reportHtml(rep);
     // los archivos ya procesados se quitan de la selección para no cargarlos dos veces
     for (const k of Object.keys(files)) { files[k] = []; m.root.querySelector("#f-" + k).value = ""; shows[k](); }
     go.disabled = false; go.textContent = "Procesar archivos";
@@ -152,7 +166,7 @@ export async function processUploads(files, pais = "EUROPA") {
     const t = temporadaDeArchivo(f.name), cur = getTemporada();
     if (!t || t === cur) return false;
     rep.push({ tipo, archivo: f.name, detalle: "Temporada " + nombreTemporada(t), ins: 0,
-      issues: [`El nombre del archivo indica la temporada ${nombreTemporada(t)} y estás en ${nombreTemporada(cur)}. No se ha cargado: elige ${nombreTemporada(t)} en el menú «Temporada» y súbelo de nuevo.`] });
+      issues: [`El nombre del archivo indica la temporada ${nombreTemporada(t)} y en esta carga hay archivos de ${nombreTemporada(cur)}. No se ha cargado: sube los archivos de cada temporada por separado.`] });
     return true;
   };
   for (const f of files.newevents || []) {

@@ -8,28 +8,39 @@ import { feedGroup } from "./masters.js";
 const COPA = ["DIECISEISAVOS - IDA", "DIECISEISAVOS - VUELTA", "OCTAVOS - IDA", "OCTAVOS - VUELTA", "CUARTOS - IDA", "CUARTOS - VUELTA", "SEMIFINALES - IDA", "SEMIFINALES - VUELTA", "FINAL"];
 
 export function validarModal() {
+  // «Ambos» marca o desmarca la jornada en Nacional e Internacional a la vez.
   let grp = "NACIONAL";
+  const GRUPOS = ["NACIONAL", "INTERNACIONAL"];
+  const has = (g, j) => (S.validadas[g] || []).includes(j);
   const draw = () => {
-    const v = new Set(S.validadas[grp]);
-    const loaded = new Set(S.records.filter(r => feedGroup(r.feed) === grp).map(r => r.jornada));
+    const isOn = j => grp === "AMBOS" ? GRUPOS.every(g => has(g, j)) : has(grp, j);
+    const half = j => grp === "AMBOS" && !isOn(j) && GRUPOS.some(g => has(g, j));
+    const halfTitle = j => half(j) ? ` title="Validada solo en ${GRUPOS.find(g => has(g, j)) === "NACIONAL" ? "Nacional" : "Internacional"}"` : "";
+    const loaded = new Set(S.records.filter(r => grp === "AMBOS" || feedGroup(r.feed) === grp).map(r => r.jornada));
+    const box = j => `<label class="${isOn(j) ? "on" : half(j) ? "half" : ""}"${halfTitle(j)}><input type="checkbox" data-j="${esc(j)}" ${isOn(j) ? "checked" : ""}>${j}${loaded.has(j) ? '<i class="dot" title="Con datos"></i>' : ""}</label>`;
     return `<div class="seg-control" role="group" aria-label="Feed">
-        <button data-g="NACIONAL" aria-pressed="${grp === "NACIONAL"}">Nacional</button><button data-g="INTERNACIONAL" aria-pressed="${grp === "INTERNACIONAL"}">Internacional</button></div>
+        <button data-g="NACIONAL" aria-pressed="${grp === "NACIONAL"}">Nacional</button><button data-g="INTERNACIONAL" aria-pressed="${grp === "INTERNACIONAL"}">Internacional</button><button data-g="AMBOS" aria-pressed="${grp === "AMBOS"}">Ambos</button></div>
+      ${grp === "AMBOS" ? `<p class="caption" style="margin:8px 0 0">Al marcar una jornada se valida en Nacional e Internacional a la vez; al desmarcarla se retira de los dos. Con borde punteado: validada solo en uno de los dos.</p>` : ""}
       <div class="section-label">Jornadas de liga <span>Marcadas: visibles para clientes · con punto: tienen datos</span></div>
-      <div class="checks">${Array.from({ length: 38 }, (_, i) => i + 1).map(j => `<label class="${v.has(j) ? "on" : ""}"><input type="checkbox" data-j="${j}" ${v.has(j) ? "checked" : ""}>${j}${loaded.has(j) ? '<i class="dot" title="Con datos"></i>' : ""}</label>`).join("")}</div>
+      <div class="checks">${Array.from({ length: 38 }, (_, i) => i + 1).map(box).join("")}</div>
       <div class="section-label">Fases de copa</div>
-      <div class="checks copa">${COPA.map(c => `<label class="${v.has(c) ? "on" : ""}"><input type="checkbox" data-j="${esc(c)}" ${v.has(c) ? "checked" : ""}>${c}</label>`).join("")}</div>`;
+      <div class="checks copa">${COPA.map(box).join("")}</div>`;
   };
   const m = modal({ title: "Validar jornada", subtitle: "Mientras una jornada no esté validada, los clientes no ven sus datos.", body: `<div id="vb">${draw()}</div>` });
   const wire = () => {
     const vb = m.root.querySelector("#vb");
     vb.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { grp = b.dataset.g; vb.innerHTML = draw(); wire(); });
     vb.querySelectorAll("[data-j]").forEach(c => c.onchange = () => {
-      const j = isNaN(+c.dataset.j) ? c.dataset.j : +c.dataset.j, set = new Set(S.validadas[grp]);
-      c.checked ? set.add(j) : set.delete(j);
-      S.validadas[grp] = [...set]; c.parentElement.classList.toggle("on", c.checked);
-      logChange("validarJornada", `${grp} · ${j} · ${c.checked ? "validada" : "retirada"}`);
+      const j = isNaN(+c.dataset.j) ? c.dataset.j : +c.dataset.j;
+      for (const g of grp === "AMBOS" ? GRUPOS : [grp]) {
+        const set = new Set(S.validadas[g] || []);
+        c.checked ? set.add(j) : set.delete(j);
+        S.validadas[g] = [...set];
+      }
+      logChange("validarJornada", `${grp === "AMBOS" ? "NACIONAL e INTERNACIONAL" : grp} · ${j} · ${c.checked ? "validada" : "retirada"}`);
       persist(); rerender();
-      toast(c.checked ? `Jornada ${j} publicada para clientes` : `Jornada ${j} retirada`);
+      vb.innerHTML = draw(); wire();
+      toast(c.checked ? `Jornada ${j} publicada para clientes${grp === "AMBOS" ? " (nacional e internacional)" : ""}` : `Jornada ${j} retirada${grp === "AMBOS" ? " (nacional e internacional)" : ""}`);
     });
   };
   wire();
